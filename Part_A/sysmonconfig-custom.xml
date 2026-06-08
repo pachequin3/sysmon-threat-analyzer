@@ -1,0 +1,53 @@
+<Sysmon schemaversion="4.83">
+  <HashAlgorithms>MD5,SHA256</HashAlgorithms>
+  <EventFiltering> 
+    <!--  Event ID 1 - Process Creation          -->
+    <RuleGroup name="ProcessCreate" groupRelation="or">
+      <ProcessCreate onmatch="include">
+        <!--  Cliente RDP  -->
+        <Image condition="end with">mstsc.exe</Image>
+        <!--  PowerShell  -->
+        <Image condition="end with">powershell.exe</Image>
+        <Image condition="end with">pwsh.exe</Image>
+        <Image condition="end with">powershell_ise.exe</Image>
+      </ProcessCreate>
+    </RuleGroup>
+    <!--  Exclusiones requeridas  -->
+    <RuleGroup name="ProcessCreateExclusions" groupRelation="or">
+      <ProcessCreate onmatch="exclude">
+        <!--  Ruido del sistema  -->
+        <ParentImage condition="end with">svchost.exe</ParentImage>
+        <ParentImage condition="end with">MsMpEng.exe</ParentImage>
+      </ProcessCreate>
+    </RuleGroup>
+    <!--  Event ID 5 - Process Terminated        -->
+    <!--  Excluir: no requerido en la tabla      -->
+    <RuleGroup name="ProcessTerminate" groupRelation="or">
+      <ProcessTerminate onmatch="exclude">
+        <!--  Excluir todos: todo path de Windows contiene \ -->
+        <Image condition="contains">\</Image>
+      </ProcessTerminate>
+    </RuleGroup>
+    <!--  Event ID 3 - Network Connection        -->
+    <RuleGroup name="NetworkConnect" groupRelation="or">
+      <NetworkConnect onmatch="include">
+        <!--  RDP entrante/saliente  -->
+        <DestinationPort condition="is">3389</DestinationPort>
+        <SourcePort condition="is">3389</SourcePort>
+      </NetworkConnect>
+    </RuleGroup>
+    <!--  Event ID 12 y 13 - Registry            -->
+    <RuleGroup name="RegistryEvents" groupRelation="or">
+      <RegistryEvent onmatch="include">
+        <!--  Persistencia Run  -->
+        <TargetObject condition="contains">\CurrentVersion\Run</TargetObject>
+        <!--  Servicios Windows  -->
+        <TargetObject condition="contains">\Services\</TargetObject>
+        <!--  IFEO  -->
+        <TargetObject condition="contains">\Image File Execution Options\</TargetObject>
+        <!--  Tareas Programadas  -->
+        <TargetObject condition="contains">\Schedule\TaskCache\</TargetObject>
+      </RegistryEvent>
+    </RuleGroup>
+  </EventFiltering>
+</Sysmon>

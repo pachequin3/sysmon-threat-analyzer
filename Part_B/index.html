@@ -1,0 +1,1231 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SysmonHunt — SOC Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            soc: { bg:'#0f172a', card:'#1e293b', border:'#334155', text:'#f8fafc', muted:'#94a3b8' },
+            brand: { 500:'#0ea5e9', 600:'#0284c7', 900:'#0c4a6e' }
+          }
+        }
+      }
+    }
+  </script>
+  <script crossorigin src="https://unpkg.com/react@17/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@17/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://unpkg.com/prop-types/prop-types.js"></script>
+  <script src="https://unpkg.com/recharts@2.1.9/umd/Recharts.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+  <style>
+    *{box-sizing:border-box;}
+    body{background:#0f172a;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;}
+    .light body,.light{background:#f1f5f9;color:#0f172a;}
+    ::-webkit-scrollbar{width:6px;height:6px;}
+    ::-webkit-scrollbar-track{background:#0f172a;}
+    ::-webkit-scrollbar-thumb{background:#334155;border-radius:3px;}
+    .light::-webkit-scrollbar-track{background:#e2e8f0;}
+    .light::-webkit-scrollbar-thumb{background:#94a3b8;}
+    .glass{background:rgba(30,41,59,0.8);backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.08);}
+    .light .glass{background:rgba(255,255,255,0.92);border:1px solid rgba(0,0,0,0.12);}
+    .animate-fade{animation:fadeIn .3s ease;}
+    @keyframes fadeIn{from{opacity:0;transform:translateY(8px);}to{opacity:1;transform:translateY(0);}}
+    .badge-critical{background:#ef444420;color:#ef4444;border:1px solid #ef444440;}
+    .badge-high{background:#f9731620;color:#f97316;border:1px solid #f9731640;}
+    .badge-medium{background:#eab30820;color:#eab308;border:1px solid #eab30840;}
+    .badge-low{background:#22c55e20;color:#22c55e;border:1px solid #22c55e40;}
+    .th-sort{cursor:pointer;user-select:none;}
+    .th-sort:hover{color:#0ea5e9;}
+    .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.7);backdrop-filter:blur(4px);z-index:100;display:flex;align-items:center;justify-content:center;padding:16px;}
+
+    /* ── Modal interna: modo oscuro ── */
+    .modal-inner{background:#1e293b;border:1px solid #334155;color:#f8fafc;}
+    .modal-header{background:#1e293b;border-color:#334155;}
+    .modal-rule-card{background:rgba(15,23,42,0.6);border:1px solid #334155;}
+    .modal-fields-table tr:nth-child(odd) td{background:rgba(15,23,42,0.5);}
+    .modal-fields-table tr:nth-child(even) td{background:rgba(30,41,59,0.4);}
+    .modal-fields-table td{color:#f8fafc;}
+    .modal-fields-table td.field-key{color:#94a3b8;}
+    .modal-evidence{background:rgba(51,65,85,0.6);color:#fde047;}
+
+    /* ── Modal interna: modo claro ── */
+    .light .modal-inner{background:#ffffff;border:1px solid #cbd5e1;color:#0f172a;}
+    .light .modal-header{background:#f8fafc;border-color:#e2e8f0;}
+    .light .modal-rule-card{background:#f1f5f9;border:1px solid #e2e8f0;}
+    .light .modal-fields-table tr:nth-child(odd) td{background:#f8fafc;}
+    .light .modal-fields-table tr:nth-child(even) td{background:#ffffff;}
+    .light .modal-fields-table td{color:#0f172a;}
+    .light .modal-fields-table td.field-key{color:#475569;}
+    .light .modal-evidence{background:#fef9c3;color:#713f12;border:1px solid #fde68a;}
+
+    /* ── Inputs ── */
+    input,select{background:#1e293b;border:1px solid #334155;color:#f8fafc;border-radius:6px;padding:6px 10px;}
+    .light input,.light select{background:#fff;border:1px solid #cbd5e1;color:#0f172a;}
+    input:focus,select:focus{outline:2px solid #0ea5e9;outline-offset:1px;}
+
+    /* ── Alertas tabla modo claro ── */
+    .light .alerts-row:hover{background:rgba(14,165,233,0.06);}
+    .light .alerts-row td{color:#0f172a;}
+    .light .alerts-row td.muted{color:#475569;}
+    .light .mitre-badge{background:#e0f2fe;color:#0369a1;}
+
+    /* ── Texto muted en modo claro ── */
+    .light .text-soc-muted{color:#475569 !important;}
+    .light .text-brand-500{color:#0284c7 !important;}
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useReducer, useContext, useMemo, useCallback, createContext, useRef, useEffect } = React;
+const { BarChart, Bar, PieChart, Pie, Cell, LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } = window.Recharts;
+
+const Ctx = createContext();
+const init = { events:[], alerts:[], meta:null, view:'upload', isProcessing:false, progress:0, darkMode:true };
+
+function reducer(s,a){
+  switch(a.type){
+    case 'PROCESS_START': return {...s, isProcessing:true, progress:0};
+    case 'PROGRESS': return {...s, progress:a.p};
+    case 'LOADED': return {...s, events:a.events, alerts:a.alerts, meta:a.meta, isProcessing:false, progress:100, view:'dashboard'};
+    case 'ERROR': return {...s, isProcessing:false, progress:0};
+    case 'RESET': return {...init, darkMode:s.darkMode};
+    case 'SET_VIEW': return {...s, view:a.v};
+    case 'TOGGLE_DARK':
+      const d = !s.darkMode;
+      document.documentElement.classList.toggle('dark', d);
+      document.documentElement.classList.toggle('light', !d);
+      return {...s, darkMode:d};
+    default: return s;
+  }
+}
+
+function isPrivateIP(ip){
+  if(!ip) return true;
+  if(ip==='127.0.0.1'||ip.startsWith('127.')) return true;
+  if(ip.startsWith('10.')) return true;
+  if(ip.startsWith('192.168.')) return true;
+  const m=ip.match(/^172\.(\d+)\./);
+  if(m){ const n=parseInt(m[1]); if(n>=16&&n<=31) return true; }
+  return false;
+}
+
+function getF(ev, ...keys){
+  for(const k of keys){
+    if(ev[k]!==undefined && ev[k]!==null && ev[k]!=='') return String(ev[k]);
+    const kl=k.toLowerCase();
+    for(const ek of Object.keys(ev)){
+      if(ek.toLowerCase()===kl && ev[ek]!==undefined && ev[ek]!=='') return String(ev[ek]);
+    }
+  }
+  return '';
+}
+
+const RULES = [
+  {
+    ruleId:1, ruleName:'PowerShell EncodedCommand',
+    severity:'High', mitre:'T1059.001 / T1027', tactic:'Execution / Defense Evasion',
+    description:'Detecta uso de comandos PowerShell codificados en Base64, técnica común para ofuscar scripts maliciosos.',
+    evaluate(ev){
+      if(ev.System_EventID!==1) return null;
+      const cmd=getF(ev,'EventData_CommandLine').toLowerCase();
+      if(cmd.includes('-encodedcommand')||cmd.includes('-enc ')){
+        return {evidence: getF(ev,'EventData_CommandLine')};
+      }
+      return null;
+    }
+  },
+  {
+    ruleId:2, ruleName:'PowerShell WindowStyle Hidden',
+    severity:'Medium', mitre:'T1059.001 / T1564', tactic:'Execution / Defense Evasion',
+    description:'Detecta ejecución de PowerShell con ventana oculta para evadir detección visual del usuario.',
+    evaluate(ev){
+      if(ev.System_EventID!==1) return null;
+      const cmd=getF(ev,'EventData_CommandLine').toLowerCase();
+      if(cmd.includes('-windowstyle hidden')||cmd.includes('-w hidden')||cmd.includes('-windowstyle h')){
+        return {evidence: getF(ev,'EventData_CommandLine')};
+      }
+      return null;
+    }
+  },
+  {
+    ruleId:3, ruleName:'PowerShell IEX / DownloadString',
+    severity:'High', mitre:'T1059.001 / T1105', tactic:'Execution / Ingress Tool Transfer',
+    description:'Detecta descarga y ejecución en memoria de payloads remotos mediante Invoke-Expression o WebClient.',
+    evaluate(ev){
+      if(ev.System_EventID!==1) return null;
+      const cmd=getF(ev,'EventData_CommandLine').toLowerCase();
+      if(cmd.includes('invoke-expression')||cmd.includes(' iex')||cmd.includes('(iex')||cmd.includes('downloadstring')||cmd.includes('downloadfile')){
+        return {evidence: getF(ev,'EventData_CommandLine')};
+      }
+      return null;
+    }
+  },
+  {
+    ruleId:4, ruleName:'PowerShell desde ruta sospechosa',
+    severity:'High', mitre:'T1059.001 / T1036', tactic:'Execution / Defense Evasion',
+    description:'Detecta PowerShell ejecutado desde directorios temporales o de acceso público donde se deposita malware.',
+    evaluate(ev){
+      if(ev.System_EventID!==1) return null;
+      const img=getF(ev,'EventData_Image').toLowerCase();
+      if(!img.match(/powershell(_ise)?\.exe$|pwsh\.exe$/)) return null;
+      if(img.includes('\\temp\\')||img.includes('\\appdata\\')||img.includes('\\public\\')||
+         img.includes('%temp%')||img.includes('%appdata%')||img.includes('%public%')){
+        return {evidence: getF(ev,'EventData_Image')};
+      }
+      return null;
+    }
+  },
+  {
+    ruleId:5, ruleName:'RDP entrante desde IP pública',
+    severity:'Critical', mitre:'T1021.001', tactic:'Lateral Movement / Initial Access',
+    description:'Detecta conexiones RDP entrantes (puerto 3389) desde IPs no privadas.',
+    evaluate(ev){
+      if(ev.System_EventID!==3) return null;
+      const dport=getF(ev,'EventData_DestinationPort');
+      const sport=getF(ev,'EventData_SourcePort');
+      const sip=getF(ev,'EventData_SourceIp');
+      const init=getF(ev,'EventData_Initiated').toLowerCase();
+      if((dport==='3389'||sport==='3389') && init==='false' && sip && !isPrivateIP(sip)){
+        return {evidence:`SourceIP: ${sip} → Puerto 3389 (entrante público)`};
+      }
+      return null;
+    }
+  },
+  {
+    ruleId:6, ruleName:'RDP saliente a IP pública',
+    severity:'High', mitre:'T1021.001 / T1570', tactic:'Lateral Movement',
+    description:'Detecta conexiones RDP salientes (puerto 3389) a IPs públicas.',
+    evaluate(ev){
+      if(ev.System_EventID!==3) return null;
+      const dport=getF(ev,'EventData_DestinationPort');
+      const sport=getF(ev,'EventData_SourcePort');
+      const dip=getF(ev,'EventData_DestinationIp');
+      if((dport==='3389'||sport==='3389') && dip && !isPrivateIP(dip)){
+        return {evidence:`DestIP: ${dip} → Puerto 3389 (saliente público)`};
+      }
+      return null;
+    }
+  },
+  {
+    ruleId:7, ruleName:'Persistencia en claves Run / RunOnce',
+    severity:'High', mitre:'T1547.001', tactic:'Persistence / Privilege Escalation',
+    description:'Detecta escritura o creación en claves de registro de autoarranque (Run y RunOnce).',
+    evaluate(ev){
+      if(ev.System_EventID!==12 && ev.System_EventID!==13) return null;
+      const tgt=getF(ev,'EventData_TargetObject').toLowerCase();
+      if(tgt.includes('\\currentversion\\run')){
+        const evType=ev.System_EventID===12?'CreateKey/DeleteKey':'SetValue';
+        return {evidence:`[Run/RunOnce] EID${ev.System_EventID} ${evType}: ${getF(ev,'EventData_TargetObject')}`};
+      }
+      return null;
+    }
+  },
+  {
+    ruleId:8, ruleName:'Creación / Modificación de Servicio Windows',
+    severity:'High', mitre:'T1543.003', tactic:'Persistence / Privilege Escalation',
+    description:'Detecta manipulación del registro de servicios Windows (EID 12+13).',
+    evaluate(ev){
+      if(ev.System_EventID!==12 && ev.System_EventID!==13) return null;
+      const tgt=getF(ev,'EventData_TargetObject').toLowerCase();
+      if(tgt.includes('\\services\\')){
+        if(tgt.includes('\\bam\\state\\')) return null;
+        const evType=ev.System_EventID===12?'CreateKey/DeleteKey':'SetValue';
+        return {evidence:`[Services] EID${ev.System_EventID} ${evType}: ${getF(ev,'EventData_TargetObject')}`};
+      }
+      return null;
+    }
+  },
+  {
+    ruleId:9, ruleName:'Modificación IFEO (Image File Execution Options)',
+    severity:'Critical', mitre:'T1546.012', tactic:'Privilege Escalation / Persistence',
+    description:'Detecta manipulación de Image File Execution Options (EID 12+13).',
+    evaluate(ev){
+      if(ev.System_EventID!==12 && ev.System_EventID!==13) return null;
+      const tgt=getF(ev,'EventData_TargetObject').toLowerCase();
+      if(tgt.includes('\\image file execution options\\')){
+        const evType=ev.System_EventID===12?'CreateKey/DeleteKey':'SetValue';
+        return {evidence:`[IFEO] EID${ev.System_EventID} ${evType}: ${getF(ev,'EventData_TargetObject')}`};
+      }
+      return null;
+    }
+  },
+  {
+    ruleId:11, ruleName:'Ejecución de mstsc.exe (Cliente RDP)',
+    severity:'Medium', mitre:'T1021.001', tactic:'Lateral Movement',
+    description:'Detecta la ejecución del cliente RDP nativo de Windows (mstsc.exe).',
+    evaluate(ev){
+      if(ev.System_EventID!==1) return null;
+      const img=getF(ev,'EventData_Image').toLowerCase();
+      if(img.endsWith('mstsc.exe')){
+        const cmd=getF(ev,'EventData_CommandLine');
+        return {evidence:`mstsc.exe lanzado → ${cmd||img}`};
+      }
+      return null;
+    }
+  },
+  {
+    ruleId:12, ruleName:'Ejecución de PowerShell (proceso detectado)',
+    severity:'Low', mitre:'T1059.001', tactic:'Execution',
+    description:'Detecta cualquier ejecución de powershell.exe, powershell_ise.exe o pwsh.exe.',
+    evaluate(ev){
+      if(ev.System_EventID!==1) return null;
+      const img=getF(ev,'EventData_Image').toLowerCase();
+      if(!img.match(/powershell(_ise)?\.exe$|pwsh\.exe$/)) return null;
+      const cmd=getF(ev,'EventData_CommandLine');
+      const cmdL=cmd.toLowerCase();
+      const alreadyCovered=cmdL.includes('-encodedcommand')||cmdL.includes('-enc ')||
+        cmdL.includes('-windowstyle hidden')||cmdL.includes('-w hidden')||
+        cmdL.includes('invoke-expression')||cmdL.includes(' iex')||cmdL.includes('downloadstring')||
+        img.includes('\\temp\\')||img.includes('\\appdata\\')||img.includes('\\public\\');
+      if(alreadyCovered) return null;
+      const variant=img.split('\\').pop();
+      return {evidence:`${variant} → ${cmd||'(sin argumentos)'}`};
+    }
+  },
+  {
+    ruleId:13, ruleName:'Conexión de red al puerto 3389 (RDP)',
+    severity:'Medium', mitre:'T1021.001', tactic:'Lateral Movement',
+    description:'Detecta toda conexión de red (EID 3) hacia o desde el puerto RDP 3389.',
+    evaluate(ev){
+      if(ev.System_EventID!==3) return null;
+      const dport=getF(ev,'EventData_DestinationPort');
+      const sport=getF(ev,'EventData_SourcePort');
+      if(dport==='3389'||sport==='3389'){
+        const dip=getF(ev,'EventData_DestinationIp');
+        const sip=getF(ev,'EventData_SourceIp');
+        const init=getF(ev,'EventData_Initiated');
+        const dir=init==='true'?'→ saliente':'← entrante';
+        return {evidence:`RDP ${dir}: ${sip} → ${dip}:${dport||sport}`};
+      }
+      return null;
+    }
+  },
+  {
+    ruleId:14, ruleName:'Modificación de clave de registro sensible',
+    severity:'High', mitre:'T1547.001 / T1543.003 / T1053', tactic:'Persistence',
+    description:'Detecta creación o modificación de cualquier clave de registro relacionada con persistencia.',
+    evaluate(ev){
+      if(ev.System_EventID!==12 && ev.System_EventID!==13) return null;
+      const tgt=getF(ev,'EventData_TargetObject').toLowerCase();
+      const patterns=[
+        {p:'\\currentversion\\run', label:'Run/RunOnce Key'},
+        {p:'\\services\\',          label:'Services'},
+        {p:'\\image file execution options\\', label:'IFEO'},
+        {p:'\\schedule\\taskcache\\',          label:'Scheduled Task Cache'},
+      ];
+      if(tgt.includes('\\bam\\state\\')) return null;
+      for(const {p,label} of patterns){
+        if(tgt.includes(p)){
+          const evType=ev.System_EventID===12?'CreateKey/DeleteKey':'SetValue';
+          return {evidence:`[${label}] EID${ev.System_EventID} ${evType}: ${getF(ev,'EventData_TargetObject')}`};
+        }
+      }
+      return null;
+    }
+  },
+  {
+    ruleId:15, ruleName:'Modificación de Tarea Programada (TaskCache)',
+    severity:'High', mitre:'T1053.005', tactic:'Persistence / Privilege Escalation',
+    description:'Detecta creación, modificación o eliminación de tareas programadas vía registro.',
+    evaluate(ev){
+      if(ev.System_EventID!==12 && ev.System_EventID!==13) return null;
+      const tgt=getF(ev,'EventData_TargetObject').toLowerCase();
+      if(tgt.includes('\\schedule\\taskcache\\')){
+        const evType=ev.System_EventID===12?'CreateKey/DeleteKey':'SetValue';
+        return {evidence:`[TaskCache] EID${ev.System_EventID} ${evType}: ${getF(ev,'EventData_TargetObject')}`};
+      }
+      return null;
+    }
+  },
+];
+
+function evaluateBurst(events){
+  const psEvts = events.filter(ev=>
+    ev.System_EventID===1 &&
+    getF(ev,'EventData_Image').toLowerCase().match(/powershell(_ise)?\.exe$|pwsh\.exe$/)
+  ).map(ev=>({ev, t:new Date(ev.System_TimeCreated).getTime()}))
+   .filter(x=>!isNaN(x.t))
+   .sort((a,b)=>a.t-b.t);
+
+  const alerts=[];
+  let i=0;
+  while(i<psEvts.length){
+    const window60=psEvts.filter(x=>x.t>=psEvts[i].t && x.t<=psEvts[i].t+60000);
+    if(window60.length>=3){
+      const ts=new Date(psEvts[i].ev.System_TimeCreated).toISOString();
+      alerts.push({
+        ruleId:10, ruleName:'Ráfaga PowerShell (≥3 en 60s)',
+        severity:'Medium', mitre:'T1059.001 + Heurística', tactic:'Execution',
+        description:`Ejecuciones masivas de PowerShell en ventana de 60 segundos.`,
+        evidence:`${window60.length} ejecuciones de PowerShell desde ${ts}`,
+        event: psEvts[i].ev
+      });
+      i+=window60.length;
+    } else { i++; }
+  }
+  return alerts;
+}
+
+function correlate(alerts){
+  const byEventKey={};
+  alerts.forEach(a=>{
+    if(!a.event) return;
+    const k=(a.event.System_TimeCreated||'')+'_'+(a.event.System_EventID||'')+'_'+(getF(a.event,'EventData_ProcessId'));
+    if(!byEventKey[k]) byEventKey[k]=[];
+    byEventKey[k].push(a);
+  });
+  const extra=[];
+  for(const [k,grp] of Object.entries(byEventKey)){
+    if(grp.length>1){
+      const ids=grp.map(a=>a.ruleId);
+      if(ids.includes(1)&&ids.includes(2)){
+        extra.push({
+          ruleId:99, ruleName:'[CORRELACIÓN] PowerShell Oculto Codificado',
+          severity:'Critical', mitre:'T1059.001 / T1027 / T1564', tactic:'Execution / Defense Evasion',
+          description:'Correlación: el mismo proceso disparó EncodedCommand Y WindowStyle Hidden simultáneamente.',
+          evidence:`Reglas correlacionadas: ${grp.map(a=>a.ruleName).join(' + ')}`,
+          event:grp[0].event
+        });
+      }
+    }
+  }
+  return [...alerts,...extra];
+}
+
+function normalizeEvents(events){
+  return events.map(ev => {
+    const normalized = Object.assign({}, ev);
+    if(normalized.System_EventID !== undefined){
+      normalized.System_EventID = Number(normalized.System_EventID);
+    }
+    if(normalized.EventData_DestinationPort !== undefined && normalized.EventData_DestinationPort !== ''){
+      normalized.EventData_DestinationPort = String(normalized.EventData_DestinationPort);
+    }
+    if(normalized.EventData_SourcePort !== undefined && normalized.EventData_SourcePort !== ''){
+      normalized.EventData_SourcePort = String(normalized.EventData_SourcePort);
+    }
+    return normalized;
+  });
+}
+
+function processChunked(rawEvents, dispatch, meta, onDone){
+  const events = normalizeEvents(rawEvents);
+  const CHUNK=200;
+  let allAlerts=[];
+  let idx=0;
+
+  function processChunk(){
+    const slice=events.slice(idx, idx+CHUNK);
+    slice.forEach((ev)=>{
+      RULES.forEach(rule=>{
+        try{
+          const r=rule.evaluate(ev);
+          if(r){
+            allAlerts.push({
+              ruleId:rule.ruleId, ruleName:rule.ruleName,
+              severity:rule.severity, mitre:rule.mitre,
+              tactic:rule.tactic, description:rule.description,
+              evidence:r.evidence, event:ev,
+              timestamp:ev.System_TimeCreated||''
+            });
+          }
+        }catch(e){}
+      });
+    });
+    idx+=CHUNK;
+    const pct=Math.min(90,Math.round((idx/events.length)*80)+10);
+    dispatch({type:'PROGRESS',p:pct});
+    if(idx<events.length){
+      setTimeout(processChunk,0);
+    } else {
+      const burst=evaluateBurst(events);
+      allAlerts=[...allAlerts,...burst];
+      allAlerts=correlate(allAlerts);
+      allAlerts.sort((a,b)=>new Date(b.timestamp)-new Date(a.timestamp));
+      dispatch({type:'PROGRESS',p:100});
+      onDone(allAlerts, events);
+    }
+  }
+  setTimeout(processChunk,0);
+}
+
+/* ═══ UPLOAD VIEW ═══ */
+function UploadView(){
+  const {dispatch}=useContext(Ctx);
+  const [dragActive,setDrag]=useState(false);
+  const [error,setError]=useState('');
+  const [progress,setProgress]=useState(0);
+  const [processing,setProcessing]=useState(false);
+
+  function validateJSON(data){
+    if(!data.Events||!Array.isArray(data.Events)) return 'Falta el campo "Events" (array)';
+    if(data.TotalEvents===undefined) return 'Falta el campo "TotalEvents"';
+    if(!data.EventIDSummary||typeof data.EventIDSummary!=='object') return 'Falta el campo "EventIDSummary" (objeto)';
+    if(!data.Hostname) return 'Falta el campo "Hostname"';
+    return null;
+  }
+
+  function handleFile(file){
+    if(!file) return;
+    if(!file.name.endsWith('.json')&&file.type!=='application/json'){
+      setError('Solo se aceptan archivos .json'); return;
+    }
+    setError(''); setProcessing(true);
+    dispatch({type:'PROCESS_START'});
+    const reader=new FileReader();
+    reader.onload=e=>{
+      try{
+        let text=e.target.result;
+        if(text.charCodeAt(0)===0xFEFF) text=text.slice(1);
+        const data=JSON.parse(text);
+        const err=validateJSON(data);
+        if(err){ setError(err); setProcessing(false); dispatch({type:'ERROR'}); return; }
+        const meta={
+          hostname:data.Hostname,
+          extractionDate:data.ExtractionDate||new Date().toISOString(),
+          totalEvents:data.TotalEvents,
+          eventIDSummary:data.EventIDSummary
+        };
+        dispatch({type:'PROGRESS',p:10});
+        processChunked(data.Events, dispatch, meta, (alerts, normalizedEvents)=>{
+          dispatch({type:'LOADED', events:normalizedEvents || data.Events, alerts, meta});
+          setProcessing(false);
+        });
+      }catch(ex){
+        setError('JSON inválido o corrupto: '+ex.message);
+        setProcessing(false); dispatch({type:'ERROR'});
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  return (
+    <div className="flex flex-col items-center justify-center min-h-screen px-4 py-16 animate-fade">
+      <div className="mb-10 text-center">
+        <div className="inline-flex items-center gap-3 mb-4">
+          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#0ea5e9" strokeWidth="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <h1 className="text-4xl font-bold tracking-tight">Sysmon<span className="text-brand-500">Hunt</span></h1>
+        </div>
+        <p className="text-soc-muted dark:text-soc-muted max-w-md mx-auto text-sm">Sistema académico de detección de amenazas. Análisis 100% local — tus datos nunca salen del navegador.</p>
+      </div>
+
+      <div
+        className={`glass w-full max-w-xl rounded-2xl p-12 border-2 border-dashed transition-all duration-200 ${dragActive?'border-brand-500 scale-105':'border-soc-border dark:border-soc-border hover:border-brand-500/50'}`}
+        onDragOver={e=>{e.preventDefault();setDrag(true);}}
+        onDragLeave={()=>setDrag(false)}
+        onDrop={e=>{e.preventDefault();setDrag(false);handleFile(e.dataTransfer.files[0]);}}
+      >
+        <div className="flex flex-col items-center text-center gap-4">
+          <div className="w-16 h-16 rounded-full bg-brand-900/50 flex items-center justify-center text-brand-500">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+          </div>
+          <div>
+            <p className="font-semibold text-lg">Arrastra tu archivo JSON aquí</p>
+            <p className="text-soc-muted text-sm mt-1">Soporta archivos de hasta 5 MB+</p>
+          </div>
+          <div className="flex items-center gap-3 w-full">
+            <div className="flex-1 h-px bg-soc-border dark:bg-soc-border"></div>
+            <span className="text-soc-muted text-xs">o</span>
+            <div className="flex-1 h-px bg-soc-border dark:bg-soc-border"></div>
+          </div>
+          <label className="bg-brand-600 hover:bg-brand-500 text-white px-6 py-2.5 rounded-lg font-medium cursor-pointer transition-colors text-sm shadow-lg shadow-brand-500/20">
+            Seleccionar Archivo
+            <input type="file" className="hidden" accept=".json" onChange={e=>handleFile(e.target.files[0])} />
+          </label>
+        </div>
+
+        {processing && (
+          <div className="mt-8">
+            <div className="flex justify-between text-xs text-brand-500 font-medium mb-2">
+              <span>Analizando eventos con motor de detección...</span>
+            </div>
+            <div className="w-full h-2 bg-soc-bg rounded-full overflow-hidden">
+              <div className="h-2 bg-gradient-to-r from-brand-600 to-brand-500 rounded-full transition-all duration-300" style={{width:`${progress}%`}}></div>
+            </div>
+            <p className="text-center text-soc-muted text-xs mt-2">Procesando en chunks sin bloquear la UI...</p>
+          </div>
+        )}
+
+        {error && (
+          <div className="mt-6 p-4 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-sm flex items-start gap-2">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="mt-0.5 shrink-0"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
+            <span><b>Error de validación:</b> {error}</span>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-8 w-full max-w-xl">
+        <p className="text-xs text-soc-muted text-center mb-3 uppercase tracking-wider">Cobertura de detección — 7 casos de la tabla</p>
+        <div className="grid grid-cols-1 gap-2">
+          {[
+            ['EID 3','Conexión RDP entrante/saliente','Puerto destino o origen = 3389','#0ea5e9'],
+            ['EID 1','Cliente RDP en ejecución','Image termina en mstsc.exe','#22c55e'],
+            ['EID 1','PowerShell (todas las variantes)','powershell.exe · pwsh.exe · powershell_ise.exe','#a855f7'],
+            ['EID 13','Persistencia Run / RunOnce','TargetObject contiene \\CurrentVersion\\Run','#f97316'],
+            ['EID 12+13','Servicios de Windows','TargetObject contiene \\Services\\','#eab308'],
+            ['EID 12+13','Image File Execution Options','TargetObject contiene \\Image File Execution Options\\','#ef4444'],
+            ['EID 12+13','Tareas Programadas','TargetObject contiene \\Schedule\\TaskCache\\','#06b6d4'],
+          ].map(([eid,name,filter,color],i)=>(
+            <div key={i} className="glass rounded-lg px-4 py-2.5 flex items-center gap-3">
+              <span className="text-xs font-mono font-bold px-2 py-0.5 rounded" style={{background:color+'20',color,border:`1px solid ${color}40`}}>{eid}</span>
+              <div className="flex-1 min-w-0">
+                <span className="text-xs font-semibold">{name}</span>
+                <span className="text-xs text-soc-muted ml-2 hidden sm:inline">— {filter}</span>
+              </div>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#22c55e" strokeWidth="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="mt-6 grid grid-cols-3 gap-4 w-full max-w-xl text-center">
+        {[['15 Reglas','MITRE ATT&CK'],['100% Local','Sin APIs externas'],['>5 MB','Soportado']].map(([t,s],i)=>(
+          <div key={i} className="glass rounded-xl p-4">
+            <div className="font-bold text-brand-500">{t}</div>
+            <div className="text-xs text-soc-muted mt-1">{s}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Badge({sev}){
+  const cls={Critical:'badge-critical',High:'badge-high',Medium:'badge-medium',Low:'badge-low'}[sev]||'badge-low';
+  return <span className={`${cls} text-xs font-bold px-2 py-0.5 rounded-full`}>{sev}</span>;
+}
+
+/* ═══ DASHBOARD VIEW ═══ */
+function DashboardView(){
+  const {state,dispatch}=useContext(Ctx);
+  const {events,alerts,meta}=state;
+
+  const crit=alerts.filter(a=>a.severity==='Critical').length;
+  const high=alerts.filter(a=>a.severity==='High').length;
+  const med=alerts.filter(a=>a.severity==='Medium').length;
+  const score=Math.max(0,100-crit*15-high*5-med*2);
+  const scoreColor=score>=80?'#22c55e':score>=50?'#eab308':'#ef4444';
+
+  const sevData=[
+    {name:'Critical',value:crit,color:'#ef4444'},
+    {name:'High',value:high,color:'#f97316'},
+    {name:'Medium',value:med,color:'#eab308'},
+    {name:'Low',value:alerts.filter(a=>a.severity==='Low').length,color:'#22c55e'},
+  ].filter(d=>d.value>0);
+
+  const tacticMap={};
+  alerts.forEach(a=>{(a.tactic||'').split('/').forEach(t=>{const tt=t.trim();if(tt)tacticMap[tt]=(tacticMap[tt]||0)+1;});});
+  const tacticData=Object.entries(tacticMap).map(([name,value])=>({name,value})).sort((a,b)=>b.value-a.value).slice(0,6);
+
+  const eidData=Object.entries(meta?.eventIDSummary||{}).map(([id,cnt])=>({name:`EID ${id}`,value:Number(cnt)}));
+
+  const timelineMap={};
+  events.forEach(ev=>{
+    if(!ev.System_TimeCreated) return;
+    const d=new Date(ev.System_TimeCreated);
+    if(isNaN(d)) return;
+    const key=`${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')} ${String(d.getUTCHours()).padStart(2,'0')}:00`;
+    timelineMap[key]=(timelineMap[key]||0)+1;
+  });
+  const timelineData=Object.entries(timelineMap).sort((a,b)=>a[0].localeCompare(b[0])).slice(-24).map(([t,v])=>({time:t.slice(-5),value:v}));
+
+  const times=events.map(e=>new Date(e.System_TimeCreated)).filter(d=>!isNaN(d));
+  const minT=times.length?new Date(Math.min(...times)):null;
+  const maxT=times.length?new Date(Math.max(...times)):null;
+
+  const caseSummary=[
+    {label:'RDP Conexión (EID 3)',     rids:[5,6,13], color:'#0ea5e9'},
+    {label:'RDP Client mstsc (EID 1)', rids:[11],     color:'#22c55e'},
+    {label:'PowerShell (EID 1)',       rids:[1,2,3,4,10,12], color:'#a855f7'},
+    {label:'Run/RunOnce (EID 12+13)',  rids:[7],      color:'#f97316'},
+    {label:'Services (EID 12+13)',     rids:[8],      color:'#eab308'},
+    {label:'IFEO (EID 12+13)',         rids:[9],      color:'#ef4444'},
+    {label:'TaskCache (EID 12+13)',    rids:[15],     color:'#06b6d4'},
+  ].map(c=>({...c, count:alerts.filter(a=>c.rids.includes(a.ruleId)).length}));
+
+  const cards=[
+    {title:'Total Eventos',value:events.length,sub:'capturados',grad:'from-blue-500/20 to-blue-600/5'},
+    {title:'Total Alertas',value:alerts.length,sub:'detectadas',grad:'from-orange-500/20 to-orange-600/5'},
+    {title:'Amenazas Críticas',value:crit,sub:'requieren acción inmediata',grad:'from-red-500/20 to-red-600/5'},
+    {title:'Host Analizado',value:meta?.hostname||'?',sub:meta?.extractionDate?.slice(0,10)||'',grad:'from-slate-500/20 to-slate-600/5'},
+  ];
+
+  return (
+    <div className="p-6 max-w-[1600px] mx-auto animate-fade">
+      <div className="flex items-start justify-between mb-8 pb-6 border-b border-soc-border dark:border-soc-border">
+        <div>
+          <h2 className="text-2xl font-bold flex items-center gap-2">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0ea5e9" strokeWidth="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            SOC Dashboard
+          </h2>
+          {minT&&<p className="text-soc-muted text-xs mt-1">Ventana: {minT.toISOString().slice(0,16).replace('T',' ')} UTC → {maxT.toISOString().slice(0,16).replace('T',' ')} UTC</p>}
+        </div>
+        <div className="text-right glass px-5 py-3 rounded-xl">
+          <div className="text-xs text-soc-muted uppercase tracking-wider mb-1">Security Score</div>
+          <div className="text-3xl font-bold" style={{color:scoreColor}}>{score}<span className="text-lg text-soc-muted">/100</span></div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+        {cards.map((c,i)=>(
+          <div key={i} className={`glass rounded-xl p-5 bg-gradient-to-br ${c.grad}`}>
+            <div className="text-xs text-soc-muted uppercase tracking-wider mb-1">{c.title}</div>
+            <div className="text-3xl font-bold truncate">{c.value}</div>
+            <div className="text-xs text-soc-muted mt-1">{c.sub}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="glass rounded-xl p-6 mb-6">
+        <h3 className="font-semibold mb-4 text-sm uppercase tracking-wider text-soc-muted">Cobertura — 7 Casos de Detección</h3>
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
+          {caseSummary.map((c,i)=>(
+            <div key={i} className="rounded-lg p-3 text-center" style={{background:c.color+'15',border:`1px solid ${c.color}30`}}>
+              <div className="text-2xl font-bold" style={{color:c.color}}>{c.count}</div>
+              <div className="text-xs text-soc-muted mt-1 leading-tight">{c.label}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+        <div className="glass rounded-xl p-6">
+          <h3 className="font-semibold mb-4 text-sm uppercase tracking-wider text-soc-muted">Distribución por Severidad</h3>
+          <div className="flex justify-center">
+            <PieChart width={360} height={220}>
+              <Pie data={sevData} cx="50%" cy="50%" innerRadius={55} outerRadius={80} paddingAngle={4} dataKey="value">
+                {sevData.map((e,i)=><Cell key={i} fill={e.color}/>)}
+              </Pie>
+              <Tooltip contentStyle={{background:'#1e293b',border:'none',borderRadius:'8px',fontSize:12}}/>
+              <Legend iconType="circle" wrapperStyle={{fontSize:12}}/>
+            </PieChart>
+          </div>
+        </div>
+        <div className="glass rounded-xl p-6">
+          <h3 className="font-semibold mb-4 text-sm uppercase tracking-wider text-soc-muted">Top MITRE ATT&CK Tactics</h3>
+          <div className="flex justify-center">
+            <BarChart width={420} height={220} data={tacticData} layout="vertical" margin={{top:0,right:20,left:10,bottom:0}}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#334155" horizontal={false}/>
+              <XAxis type="number" stroke="#94a3b8" tick={{fontSize:11}}/>
+              <YAxis dataKey="name" type="category" width={120} stroke="#94a3b8" tick={{fontSize:11}}/>
+              <Tooltip contentStyle={{background:'#1e293b',border:'none',borderRadius:'8px',fontSize:12}}/>
+              <Bar dataKey="value" fill="#0ea5e9" radius={[0,4,4,0]}/>
+            </BarChart>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+        <div className="glass rounded-xl p-6">
+          <h3 className="font-semibold mb-4 text-sm uppercase tracking-wider text-soc-muted">Timeline de Eventos (por hora)</h3>
+          <div className="flex justify-center">
+            <AreaChart width={420} height={200} data={timelineData} margin={{top:5,right:20,left:0,bottom:5}}>
+              <defs>
+                <linearGradient id="tGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#0ea5e9" stopOpacity={0.3}/>
+                  <stop offset="95%" stopColor="#0ea5e9" stopOpacity={0}/>
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="#334155"/>
+              <XAxis dataKey="time" stroke="#94a3b8" tick={{fontSize:10}}/>
+              <YAxis stroke="#94a3b8" tick={{fontSize:11}}/>
+              <Tooltip contentStyle={{background:'#1e293b',border:'none',borderRadius:'8px',fontSize:12}}/>
+              <Area type="monotone" dataKey="value" stroke="#0ea5e9" strokeWidth={2} fill="url(#tGrad)"/>
+            </AreaChart>
+          </div>
+        </div>
+        <div className="glass rounded-xl p-6">
+          <h3 className="font-semibold mb-4 text-sm uppercase tracking-wider text-soc-muted">Distribución por EventID</h3>
+          <div className="flex justify-center">
+            <BarChart width={380} height={200} data={eidData} margin={{top:5,right:20,left:0,bottom:5}}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#334155"/>
+              <XAxis dataKey="name" stroke="#94a3b8" tick={{fontSize:12}}/>
+              <YAxis stroke="#94a3b8" tick={{fontSize:11}}/>
+              <Tooltip contentStyle={{background:'#1e293b',border:'none',borderRadius:'8px',fontSize:12}}/>
+              <Bar dataKey="value" fill="#a855f7" radius={[4,4,0,0]}/>
+            </BarChart>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex justify-center mt-4">
+        <button onClick={()=>dispatch({type:'SET_VIEW',v:'alerts'})} className="bg-brand-600 hover:bg-brand-500 text-white px-8 py-3 rounded-xl font-semibold transition-colors shadow-lg shadow-brand-500/20 text-sm">
+          Ver tabla de alertas ({alerts.length}) →
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ═══ MODAL DETALLE ═══ */
+function EventModal({alert, allAlerts, onClose}){
+  const {state} = useContext(Ctx);
+  const darkMode = state.darkMode;
+  if(!alert) return null;
+  const ev=alert.event||{};
+  const sameEventAlerts=allAlerts.filter(a=>
+    a.event===ev || (a.event&&ev&&a.event.System_TimeCreated===ev.System_TimeCreated&&a.event.System_EventID===ev.System_EventID)
+  );
+  const fields=Object.entries(ev).filter(([k])=>k!=='__idx');
+
+  return (
+    <div className="modal-overlay" onClick={e=>{if(e.target===e.currentTarget)onClose();}}>
+      <div className="modal-inner rounded-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto animate-fade" style={{boxShadow:'0 25px 50px rgba(0,0,0,0.5)'}}>
+        {/* Header */}
+        <div className="modal-header flex items-center justify-between p-6 border-b sticky top-0 rounded-t-2xl" style={{borderColor: darkMode ? '#334155' : '#e2e8f0'}}>
+          <div>
+            <h3 className="font-bold text-lg">Detalle del Evento</h3>
+            <p className="text-xs mt-0.5" style={{color: darkMode ? '#94a3b8' : '#475569'}}>EventID {ev.System_EventID} — {ev.System_TimeCreated}</p>
+          </div>
+          <button onClick={onClose}
+            className="w-8 h-8 flex items-center justify-center rounded-lg transition-colors"
+            style={{color: darkMode ? '#94a3b8' : '#475569', background: 'transparent'}}
+            onMouseEnter={e=>{e.currentTarget.style.background = darkMode ? '#334155' : '#e2e8f0';}}
+            onMouseLeave={e=>{e.currentTarget.style.background = 'transparent';}}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+
+        <div className="p-6 space-y-6">
+          {/* Reglas disparadas */}
+          <div>
+            <h4 className="text-xs font-semibold uppercase tracking-wider mb-3" style={{color: darkMode ? '#94a3b8' : '#475569'}}>
+              Reglas Disparadas ({sameEventAlerts.length})
+            </h4>
+            <div className="space-y-2">
+              {sameEventAlerts.map((a,i)=>(
+                <div key={i} className="rounded-lg p-4" style={{
+                  background: darkMode ? 'rgba(15,23,42,0.6)' : '#f1f5f9',
+                  border: `1px solid ${darkMode ? '#334155' : '#e2e8f0'}`
+                }}>
+                  <div className="flex items-center gap-2 mb-2">
+                    <Badge sev={a.severity}/>
+                    <span className="font-semibold text-sm">{a.ruleName}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div>
+                      <span style={{color: darkMode ? '#94a3b8' : '#475569'}}>MITRE: </span>
+                      <span className="font-mono" style={{color:'#0ea5e9'}}>{a.mitre}</span>
+                    </div>
+                    <div>
+                      <span style={{color: darkMode ? '#94a3b8' : '#475569'}}>Táctica: </span>
+                      <span>{a.tactic}</span>
+                    </div>
+                  </div>
+                  <div className="text-xs mt-2" style={{color: darkMode ? '#94a3b8' : '#475569'}}>{a.description}</div>
+                  {/* Evidencia */}
+                  <div className="mt-2 p-2 rounded font-mono text-xs break-all" style={{
+                    background: darkMode ? 'rgba(51,65,85,0.6)' : '#fef9c3',
+                    color: darkMode ? '#fde047' : '#713f12',
+                    border: darkMode ? 'none' : '1px solid #fde68a'
+                  }}>{a.evidence}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Campos originales */}
+          <div>
+            <h4 className="text-xs font-semibold uppercase tracking-wider mb-3" style={{color: darkMode ? '#94a3b8' : '#475569'}}>
+              Campos Originales del Evento
+            </h4>
+            <div className="rounded-lg overflow-hidden" style={{border: `1px solid ${darkMode ? '#334155' : '#e2e8f0'}`}}>
+              <table className="w-full text-xs">
+                <tbody>
+                  {fields.map(([k,v],i)=>(
+                    <tr key={k} style={{background: i%2===0
+                      ? (darkMode ? 'rgba(15,23,42,0.5)' : '#f8fafc')
+                      : (darkMode ? 'rgba(30,41,59,0.4)' : '#ffffff')
+                    }}>
+                      <td className="p-2.5 font-mono w-1/3 align-top break-all" style={{color: darkMode ? '#94a3b8' : '#475569'}}>{k}</td>
+                      <td className="p-2.5 break-all" style={{color: darkMode ? '#f8fafc' : '#0f172a'}}>{String(v||'—')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ═══ ALERTS VIEW ═══ */
+const PAGE_SIZE=25;
+function AlertsView(){
+  const {state,dispatch}=useContext(Ctx);
+  const {alerts,meta}=state;
+  const darkMode = state.darkMode;
+  const [sevFilter,setSevFilter]=useState('All');
+  const [typeFilter,setTypeFilter]=useState('All');
+  const [search,setSearch]=useState('');
+  const [sortKey,setSortKey]=useState('timestamp');
+  const [sortDir,setSortDir]=useState('desc');
+  const [page,setPage]=useState(1);
+  const [selected,setSelected]=useState(null);
+
+  function getType(a){
+    const rid=a.ruleId;
+    if([5,6,13].includes(rid)) return 'RDP';
+    if(rid===11) return 'RDP Client';
+    if([1,2,3,4,10,12].includes(rid)) return 'PowerShell';
+    if(rid===7) return 'Run/RunOnce';
+    if(rid===8) return 'Services';
+    if(rid===9) return 'IFEO';
+    if(rid===15) return 'TaskCache';
+    if(rid===14) return 'Registry';
+    if(rid===99) return 'Correlación';
+    return 'Otro';
+  }
+
+  const filtered=useMemo(()=>{
+    let arr=alerts;
+    if(sevFilter!=='All') arr=arr.filter(a=>a.severity===sevFilter);
+    if(typeFilter!=='All') arr=arr.filter(a=>getType(a)===typeFilter);
+    if(search.trim()){
+      const q=search.toLowerCase();
+      arr=arr.filter(a=>(a.ruleName||'').toLowerCase().includes(q)||(a.evidence||'').toLowerCase().includes(q)||(getF(a.event||{},'EventData_Image')||'').toLowerCase().includes(q)||(a.mitre||'').toLowerCase().includes(q));
+    }
+    return arr;
+  },[alerts,sevFilter,typeFilter,search]);
+
+  const sorted=useMemo(()=>{
+    const arr=[...filtered];
+    arr.sort((a,b)=>{
+      let av=a[sortKey]||'', bv=b[sortKey]||'';
+      if(sortKey==='timestamp'){av=a.timestamp||'';bv=b.timestamp||'';}
+      const cmp=av<bv?-1:av>bv?1:0;
+      return sortDir==='asc'?cmp:-cmp;
+    });
+    return arr;
+  },[filtered,sortKey,sortDir]);
+
+  const totalPages=Math.max(1,Math.ceil(sorted.length/PAGE_SIZE));
+  const pageData=sorted.slice((page-1)*PAGE_SIZE,page*PAGE_SIZE);
+
+  function toggleSort(k){
+    if(sortKey===k) setSortDir(d=>d==='asc'?'desc':'asc');
+    else {setSortKey(k);setSortDir('desc');}
+    setPage(1);
+  }
+  function SortIcon({k}){
+    if(sortKey!==k) return <span className="text-soc-border ml-1">↕</span>;
+    return <span className="text-brand-500 ml-1">{sortDir==='asc'?'↑':'↓'}</span>;
+  }
+
+  function exportPDF(){
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ orientation:'portrait', unit:'mm', format:'a4' });
+    const W = doc.internal.pageSize.getWidth();
+    const H = doc.internal.pageSize.getHeight();
+    const now = new Date();
+    const dateStr = now.toLocaleString('es-ES');
+    const crit = alerts.filter(a=>a.severity==='Critical').length;
+    const high = alerts.filter(a=>a.severity==='High').length;
+    const med  = alerts.filter(a=>a.severity==='Medium').length;
+    const low  = alerts.filter(a=>a.severity==='Low').length;
+    const score= Math.max(0,100-crit*15-high*5-med*2);
+
+    function addPage(){
+      doc.addPage();
+      doc.setFillColor(15,23,42);
+      doc.rect(0,0,W,10,'F');
+      doc.setFontSize(7); doc.setTextColor(148,163,184);
+      doc.text('SysmonHunt — Reporte de Análisis Forense', 10, 6.5);
+      doc.text(`${meta?.hostname||'?'} · ${dateStr}`, W-10, 6.5, {align:'right'});
+      return 18;
+    }
+
+    doc.setFillColor(15,23,42); doc.rect(0,0,W,H,'F');
+    doc.setFillColor(2,132,199); doc.rect(0,0,W,3,'F');
+    doc.setFontSize(28); doc.setTextColor(248,250,252); doc.setFont('helvetica','bold');
+    doc.text('SysmonHunt', W/2, 60, {align:'center'});
+    doc.setFontSize(12); doc.setTextColor(14,165,233);
+    doc.text('Reporte de Análisis Forense de Eventos Sysmon', W/2, 70, {align:'center'});
+    doc.setDrawColor(14,165,233); doc.setLineWidth(0.5); doc.line(20, 76, W-20, 76);
+
+    const metrics = [
+      ['Host Analizado', meta?.hostname||'—'],
+      ['Fecha de Análisis', dateStr],
+      ['Total Eventos', String(state.events.length)],
+      ['Total Alertas', String(alerts.length)],
+      ['Security Score', `${score}/100`],
+    ];
+    let my = 90;
+    metrics.forEach(([label, val])=>{
+      doc.setFontSize(9); doc.setTextColor(148,163,184); doc.setFont('helvetica','normal');
+      doc.text(label, W/2-50, my, {align:'left'});
+      doc.setTextColor(248,250,252); doc.setFont('helvetica','bold');
+      doc.text(val, W/2+50, my, {align:'right'});
+      doc.setDrawColor(51,65,85); doc.setLineWidth(0.2); doc.line(W/2-50, my+2, W/2+50, my+2);
+      my += 10;
+    });
+
+    const sevCards = [
+      {label:'Critical', val:crit, r:239,g:68,b:68},
+      {label:'High',     val:high, r:249,g:115,b:22},
+      {label:'Medium',   val:med,  r:234,g:179,b:8},
+      {label:'Low',      val:low,  r:34, g:197,b:94},
+    ];
+    const cardW=36, cardX0=(W - sevCards.length*cardW - (sevCards.length-1)*4)/2;
+    my += 8;
+    sevCards.forEach((c,i)=>{
+      const cx = cardX0 + i*(cardW+4);
+      doc.setFillColor(c.r,c.g,c.b,0.15); doc.setDrawColor(c.r,c.g,c.b); doc.setLineWidth(0.4);
+      doc.roundedRect(cx, my, cardW, 20, 2, 2, 'FD');
+      doc.setFontSize(16); doc.setTextColor(c.r,c.g,c.b); doc.setFont('helvetica','bold');
+      doc.text(String(c.val), cx+cardW/2, my+12, {align:'center'});
+      doc.setFontSize(7); doc.setTextColor(148,163,184); doc.setFont('helvetica','normal');
+      doc.text(c.label, cx+cardW/2, my+18, {align:'center'});
+    });
+
+    doc.setFillColor(2,132,199); doc.rect(0,H-3,W,3,'F');
+    doc.setFontSize(7); doc.setTextColor(148,163,184);
+    doc.text('Generado por SysmonHunt · Análisis 100% client-side', W/2, H-6, {align:'center'});
+
+    let y = addPage();
+    doc.setFontSize(13); doc.setTextColor(14,165,233); doc.setFont('helvetica','bold');
+    doc.text('1. Resumen Ejecutivo', 10, y); y+=8;
+
+    const cases7=[
+      {label:'Conexión RDP (EID 3)',      rids:[5,6,13]},
+      {label:'Cliente RDP mstsc (EID 1)', rids:[11]},
+      {label:'PowerShell (EID 1)',        rids:[1,2,3,4,10,12]},
+      {label:'Persistencia Run/RunOnce',  rids:[7]},
+      {label:'Servicios Windows',         rids:[8]},
+      {label:'Image File Exec. Options',  rids:[9]},
+      {label:'Tareas Programadas',        rids:[15]},
+    ].map(c=>({...c,count:alerts.filter(a=>c.rids.includes(a.ruleId)).length}));
+
+    doc.autoTable({
+      startY: y,
+      head:[['Caso de Uso','Alertas']],
+      body: cases7.map(c=>[c.label, String(c.count)]),
+      styles:{fontSize:8, textColor:[248,250,252], fillColor:[30,41,59], lineColor:[51,65,85], lineWidth:0.2},
+      headStyles:{fillColor:[2,132,199], textColor:[255,255,255], fontStyle:'bold'},
+      alternateRowStyles:{fillColor:[15,23,42]},
+      columnStyles:{1:{halign:'center'}},
+      margin:{left:10,right:10},
+    });
+
+    const sevOrder = {Critical:0,High:1,Medium:2,Low:3};
+    const sortedAlerts = [...alerts].sort((a,b)=>(sevOrder[a.severity]||4)-(sevOrder[b.severity]||4));
+    const sevColor = {Critical:[239,68,68], High:[249,115,22], Medium:[234,179,8], Low:[34,197,94]};
+
+    ['Critical','High','Medium','Low'].forEach(sev=>{
+      const group = sortedAlerts.filter(a=>a.severity===sev);
+      if(!group.length) return;
+      y = doc.lastAutoTable.finalY + 10;
+      if(y > H-40){ y = addPage(); }
+      doc.setFontSize(10); doc.setFont('helvetica','bold');
+      const [sr,sg,sb]=sevColor[sev]||[148,163,184];
+      doc.setTextColor(sr,sg,sb);
+      doc.text(`Alertas ${sev} (${group.length})`, 10, y); y+=4;
+      doc.autoTable({
+        startY: y,
+        head:[['#','Timestamp','Regla','MITRE','Evidencia']],
+        body: group.map((a,i)=>[
+          String(i+1),
+          a.timestamp ? new Date(a.timestamp).toLocaleString('es-ES') : '—',
+          a.ruleName||'—',
+          a.mitre||'—',
+          (a.evidence||'—').slice(0,70)+(a.evidence?.length>70?'…':''),
+        ]),
+        styles:{fontSize:7, textColor:[248,250,252], fillColor:[30,41,59], lineColor:[51,65,85], lineWidth:0.2, overflow:'ellipsize', cellPadding:2},
+        headStyles:{fillColor:[sr,sg,sb], textColor:[255,255,255], fontStyle:'bold', fontSize:7},
+        alternateRowStyles:{fillColor:[15,23,42]},
+        columnStyles:{0:{cellWidth:8,halign:'center'},1:{cellWidth:28},2:{cellWidth:42},3:{cellWidth:28},4:{cellWidth:80}},
+        margin:{left:10,right:10},
+      });
+    });
+
+    const totalPg = doc.internal.getNumberOfPages();
+    for(let p=1; p<=totalPg; p++){
+      doc.setPage(p);
+      if(p>1){
+        doc.setFillColor(15,23,42); doc.rect(0,H-8,W,8,'F');
+        doc.setFontSize(7); doc.setTextColor(148,163,184);
+        doc.text(`Página ${p} de ${totalPg}`, W-10, H-3, {align:'right'});
+        doc.text('SysmonHunt · Confidencial — Solo para uso académico', 10, H-3);
+      }
+    }
+    doc.save(`sysmonhunt-reporte-${now.toISOString().slice(0,10)}.pdf`);
+  }
+
+  const typeOptions=['All','RDP','RDP Client','PowerShell','Run/RunOnce','Services','IFEO','TaskCache','Registry','Correlación'];
+
+  // Colors adaptive
+  const tableBg    = darkMode ? '#1e293b' : '#ffffff';
+  const tableText  = darkMode ? '#f8fafc' : '#0f172a';
+  const tableMuted = darkMode ? '#94a3b8' : '#475569';
+  const rowOdd     = darkMode ? 'rgba(15,23,42,0.3)' : '#f8fafc';
+  const rowEven    = darkMode ? 'transparent' : '#ffffff';
+  const rowHover   = darkMode ? 'rgba(51,65,85,0.5)' : 'rgba(14,165,233,0.06)';
+  const borderClr  = darkMode ? '#334155' : '#e2e8f0';
+
+  return (
+    <div className="p-6 max-w-[1600px] mx-auto animate-fade">
+      {selected&&<EventModal alert={selected} allAlerts={alerts} onClose={()=>setSelected(null)}/>}
+
+      <div className="flex items-center justify-between mb-6 pb-4" style={{borderBottom:`1px solid ${borderClr}`}}>
+        <div>
+          <h2 className="text-2xl font-bold">Tabla de Alertas</h2>
+          <p className="text-sm mt-0.5" style={{color:tableMuted}}>{filtered.length} alertas {sevFilter!=='All'||typeFilter!=='All'||search?'(filtradas)':'totales'}</p>
+        </div>
+        <button onClick={exportPDF} className="flex items-center gap-2 bg-red-700 hover:bg-red-600 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+          Exportar PDF
+        </button>
+      </div>
+
+      <div className="flex flex-wrap gap-3 mb-5">
+        <input type="text" placeholder="🔍 Buscar en regla, evidencia, proceso..." value={search}
+          onChange={e=>{setSearch(e.target.value);setPage(1);}} className="flex-1 min-w-[220px] text-sm"/>
+        <select value={sevFilter} onChange={e=>{setSevFilter(e.target.value);setPage(1);}} className="text-sm">
+          <option value="All">Severidad: Todas</option>
+          <option value="Critical">Critical</option>
+          <option value="High">High</option>
+          <option value="Medium">Medium</option>
+          <option value="Low">Low</option>
+        </select>
+        <select value={typeFilter} onChange={e=>{setTypeFilter(e.target.value);setPage(1);}} className="text-sm">
+          {typeOptions.map(o=><option key={o} value={o}>{o==='All'?'Tipo: Todos':o}</option>)}
+        </select>
+      </div>
+
+      <div className="rounded-xl overflow-hidden" style={{border:`1px solid ${borderClr}`, background: tableBg}}>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead style={{borderBottom:`1px solid ${borderClr}`}}>
+              <tr>
+                {[['timestamp','Timestamp'],['severity','Severidad'],['ruleName','Regla Disparada'],['mitre','MITRE ID'],['evidence','Evidencia'],['_image','Proceso/Imagen']].map(([k,label])=>(
+                  <th key={k} className="px-4 py-3 text-xs font-semibold uppercase tracking-wider th-sort"
+                    style={{color:tableMuted}} onClick={()=>toggleSort(k)}>
+                    {label}<SortIcon k={k}/>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {pageData.length===0&&(
+                <tr><td colSpan={6} className="p-10 text-center" style={{color:tableMuted}}>No hay alertas con los filtros actuales.</td></tr>
+              )}
+              {pageData.map((a,i)=>(
+                <tr key={i} className="cursor-pointer transition-colors"
+                  style={{background: i%2===0 ? rowOdd : rowEven, borderBottom:`1px solid ${borderClr}`}}
+                  onMouseEnter={e=>e.currentTarget.style.background=rowHover}
+                  onMouseLeave={e=>e.currentTarget.style.background=i%2===0?rowOdd:rowEven}
+                  onClick={()=>setSelected(a)}>
+                  <td className="px-4 py-3 text-xs font-mono whitespace-nowrap" style={{color:tableText}}>{a.timestamp?new Date(a.timestamp).toLocaleTimeString('es-ES'):'-'}</td>
+                  <td className="px-4 py-3"><Badge sev={a.severity}/></td>
+                  <td className="px-4 py-3 font-medium max-w-[180px]" style={{color:tableText}}>
+                    {a.ruleId===99&&<span className="text-purple-400 mr-1">⚡</span>}
+                    {a.ruleName}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className="font-mono text-xs px-2 py-0.5 rounded"
+                      style={{background: darkMode ? 'rgba(51,65,85,0.5)' : '#e0f2fe', color: darkMode ? '#f8fafc' : '#0369a1'}}>
+                      {a.mitre}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 font-mono text-xs max-w-[220px] truncate" style={{color:tableMuted}} title={a.evidence}>{a.evidence}</td>
+                  <td className="px-4 py-3 text-xs max-w-[160px] truncate" style={{color:tableMuted}}>{getF(a.event||{},'EventData_Image').split('\\').pop()||'—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {totalPages>1&&(
+          <div className="flex items-center justify-between px-4 py-3" style={{borderTop:`1px solid ${borderClr}`}}>
+            <span className="text-xs" style={{color:tableMuted}}>Página {page} de {totalPages} — {filtered.length} alertas</span>
+            <div className="flex gap-1">
+              <button onClick={()=>setPage(1)} disabled={page===1} className="px-2 py-1 text-xs rounded disabled:opacity-30 transition-colors" style={{color:tableText}}>«</button>
+              <button onClick={()=>setPage(p=>Math.max(1,p-1))} disabled={page===1} className="px-2 py-1 text-xs rounded disabled:opacity-30 transition-colors" style={{color:tableText}}>‹</button>
+              {[...Array(Math.min(5,totalPages))].map((_,i)=>{
+                const p=Math.min(Math.max(page-2,1)+i,totalPages);
+                return <button key={p} onClick={()=>setPage(p)}
+                  className="px-2.5 py-1 text-xs rounded transition-colors"
+                  style={{background:p===page?'#0284c7':'transparent', color:p===page?'#fff':tableText}}>{p}</button>;
+              })}
+              <button onClick={()=>setPage(p=>Math.min(totalPages,p+1))} disabled={page===totalPages} className="px-2 py-1 text-xs rounded disabled:opacity-30 transition-colors" style={{color:tableText}}>›</button>
+              <button onClick={()=>setPage(totalPages)} disabled={page===totalPages} className="px-2 py-1 text-xs rounded disabled:opacity-30 transition-colors" style={{color:tableText}}>»</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ═══ NAVBAR ═══ */
+function Navbar(){
+  const {state,dispatch}=useContext(Ctx);
+  const {view,meta,darkMode,alerts}=state;
+  if(view==='upload') return null;
+  const navItems=[
+    {v:'dashboard',label:'Dashboard'},
+    {v:'alerts',label:`Alertas (${alerts.length})`},
+  ];
+  return (
+    <nav className="glass sticky top-0 z-50 border-b border-soc-border dark:border-soc-border">
+      <div className="max-w-[1600px] mx-auto px-6 h-14 flex items-center justify-between">
+        <div className="flex items-center gap-6">
+          <button onClick={()=>dispatch({type:'RESET'})} className="font-bold text-base tracking-wide text-brand-500 hover:text-brand-400 transition-colors">
+            Sysmon<span className="text-white dark:text-white">Hunt</span>
+          </button>
+          <div className="flex gap-1">
+            {navItems.map(n=>(
+              <button key={n.v} onClick={()=>dispatch({type:'SET_VIEW',v:n.v})}
+                className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${view===n.v?'bg-brand-600 text-white':'text-soc-muted hover:text-white hover:bg-soc-border'}`}>
+                {n.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="text-xs text-soc-muted hidden sm:block">{meta?.hostname}</span>
+          <button onClick={()=>dispatch({type:'TOGGLE_DARK'})} className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-soc-border transition-colors text-soc-muted hover:text-white" title="Cambiar tema">
+            {darkMode
+              ? <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+              : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            }
+          </button>
+          <button onClick={()=>dispatch({type:'RESET'})} className="text-xs text-soc-muted hover:text-white px-2 py-1.5 rounded hover:bg-soc-border transition-colors">Nueva carga</button>
+        </div>
+      </div>
+    </nav>
+  );
+}
+
+/* ═══ APP ROOT ═══ */
+function App(){
+  const [state,dispatch]=useReducer(reducer, init);
+  return (
+    <Ctx.Provider value={{state,dispatch}}>
+      <div className={`min-h-screen transition-colors duration-200 ${state.darkMode?'dark bg-[#0f172a]':'bg-gray-100'}`}>
+        <Navbar/>
+        <main>
+          {state.view==='upload'&&<UploadView/>}
+          {state.view==='dashboard'&&<DashboardView/>}
+          {state.view==='alerts'&&<AlertsView/>}
+        </main>
+      </div>
+    </Ctx.Provider>
+  );
+}
+
+ReactDOM.render(<App/>, document.getElementById('root'));
+</script>
+</body>
+</html>
